@@ -728,6 +728,19 @@ class AIAnalyzer:
             return result
 
         # 解析成功，提取字段
+        # 小模型偶发把正文字段返回成嵌套 dict/list，统一转成文本，防止下游 .strip() 崩溃
+        def _as_text(value):
+            if value is None:
+                return ""
+            if isinstance(value, str):
+                return value
+            if isinstance(value, (dict, list)):
+                try:
+                    return json.dumps(value, ensure_ascii=False)
+                except Exception:
+                    return str(value)
+            return str(value)
+
         try:
             result.core_trends = _coerce_analysis_text(data.get("core_trends", ""))
             result.sentiment_controversy = _coerce_analysis_text(data.get("sentiment_controversy", ""))

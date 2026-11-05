@@ -1276,6 +1276,48 @@ def send_to_slack(
     return True
 
 
+def _render_payload_from_template(
+    payload_template: Optional[str],
+    title: str,
+    content: str,
+    log_prefix: str = "通用Webhook",
+) -> Dict[str, Any]:
+    """
+    渲染 Webhook 自定义 JSON 模板，支持结构化安全替换与字符串转义兜底。
+    """
+    if not payload_template:
+        return {"title": title, "content": content}
+
+    # 策略 1: 模板本身为合法 JSON 结构时，在对象层级递归替换占位符（最安全，杜绝转义截断）
+    # 使用 strict=False 允许模板包含原始换行等控制字符
+    try:
+        parsed_template = json.loads(payload_template, strict=False)
+
+        def _replace_in_obj(obj):
+            if isinstance(obj, str):
+                return obj.replace("{title}", title).replace("{content}", content)
+            elif isinstance(obj, dict):
+                return {k: _replace_in_obj(v) for k, v in obj.items()}
+            elif isinstance(obj, list):
+                return [_replace_in_obj(item) for item in obj]
+            return obj
+
+        return _replace_in_obj(parsed_template)
+    except Exception:
+        pass
+
+    # 策略 2: 字符串级替换，兼顾带引号与不带引号的占位符
+    try:
+        json_content = json.dumps(content)[1:-1]
+        json_title = json.dumps(title)[1:-1]
+        payload_str = payload_template.replace('"{content}"', json.dumps(content)).replace('"{title}"', json.dumps(title))
+        payload_str = payload_str.replace("{content}", json_content).replace("{title}", json_title)
+        return json.loads(payload_str, strict=False)
+    except Exception as e:
+        print(f"{log_prefix} JSON 模板解析失败: {e}，回退到默认格式")
+        return {"title": title, "content": content}
+
+
 def send_to_generic_webhook(
     webhook_url: str,
     payload_template: Optional[str],
@@ -1368,24 +1410,12 @@ def send_to_generic_webhook(
 
         try:
             # 构建 payload
-            if payload_template:
-                # 简单的字符串替换
-                # 注意：content 可能包含 JSON 特殊字符，需要先转义
-                json_content = json.dumps(batch_content)[1:-1] # 去掉首尾引号
-                json_title = json.dumps(report_type)[1:-1]
-                
-                payload_str = payload_template.replace("{content}", json_content).replace("{title}", json_title)
-                
-                # 尝试解析为 JSON 对象以验证有效性
-                try:
-                    payload = json.loads(payload_str)
-                except json.JSONDecodeError as e:
-                    print(f"{log_prefix} JSON 模板解析失败: {e}")
-                    # 回退到默认格式
-                    payload = {"title": report_type, "content": batch_content}
-            else:
-                # 默认格式
-                payload = {"title": report_type, "content": batch_content}
+            payload = _render_payload_from_template(
+                payload_template,
+                title=report_type,
+                content=batch_content,
+                log_prefix=log_prefix,
+            )
 
             response = requests.post(
                 webhook_url, headers=headers, json=payload, proxies=proxies, timeout=30

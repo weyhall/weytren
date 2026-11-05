@@ -5,8 +5,10 @@ RSS 抓取器
 负责从配置的 RSS 源抓取数据并转换为标准格式
 """
 
-import time
+import concurrent.futures
 import random
+import threading
+import time
 from dataclasses import dataclass
 from typing import List, Dict, Optional, Tuple
 
@@ -41,19 +43,21 @@ class RSSFetcher:
         timezone: str = DEFAULT_TIMEZONE,
         freshness_enabled: bool = True,
         default_max_age_days: int = 3,
+        max_workers: int = 5,
     ):
         """
         初始化抓取器
 
         Args:
             feeds: RSS 源配置列表
-            request_interval: 请求间隔（毫秒）
+            request_interval: 请求间隔（毫秒，单线程模式生效）
             timeout: 请求超时（秒）
             use_proxy: 是否使用代理
             proxy_url: 代理 URL
             timezone: 时区配置（如 'Asia/Shanghai'）
             freshness_enabled: 是否启用新鲜度过滤
             default_max_age_days: 默认最大文章年龄（天）
+            max_workers: 并发抓取线程数（默认为 5，设为 1 则退化为单线程顺序抓取）
         """
         self.feeds = [f for f in feeds if f.enabled]
         self.request_interval = request_interval
@@ -63,9 +67,17 @@ class RSSFetcher:
         self.timezone = timezone
         self.freshness_enabled = freshness_enabled
         self.default_max_age_days = default_max_age_days
+        self.max_workers = max_workers
 
         self.parser = RSSParser()
+        self._thread_local = threading.local()
         self.session = self._create_session()
+
+    def _get_session(self) -> requests.Session:
+        """获取当前线程绑定的 Session（确保并发安全）"""
+        if not hasattr(self._thread_local, "session"):
+            self._thread_local.session = self._create_session()
+        return self._thread_local.session
 
     def _create_session(self) -> requests.Session:
         """创建请求会话"""
@@ -95,10 +107,11 @@ class RSSFetcher:
             (条目列表, 错误信息) 元组
         """
         try:
+            session = self._get_session()
             # 瞬时请求故障只额外尝试一次，不增加等待。
             for attempt in range(2):
                 try:
-                    response = self.session.get(feed.url, timeout=self.timeout)
+                    response = session.get(feed.url, timeout=self.timeout)
                     response.raise_for_status()
                     break
                 except requests.RequestException as e:
@@ -189,21 +202,43 @@ class RSSFetcher:
 
         print(f"[RSS] 开始抓取 {len(self.feeds)} 个 RSS 源...")
 
-        for i, feed in enumerate(self.feeds):
-            # 请求间隔（带随机波动）
-            if i > 0:
-                interval = self.request_interval / 1000
-                jitter = random.uniform(-0.2, 0.2) * interval
-                time.sleep(interval + jitter)
+        if self.max_workers > 1 and len(self.feeds) > 1:
+            worker_count = min(len(self.feeds), self.max_workers)
+            print(f"[RSS] 启用并发抓取模式 (工作线程数: {worker_count})...")
+            with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as executor:
+                future_to_feed = {executor.submit(self.fetch_feed, feed): feed for feed in self.feeds}
+                results_by_id = {}
+                for future in concurrent.futures.as_completed(future_to_feed):
+                    feed = future_to_feed[future]
+                    try:
+                        items, error = future.result()
+                    except Exception as e:
+                        items, error = [], str(e)
+                    results_by_id[feed.id] = (items, error)
 
-            items, error = self.fetch_feed(feed)
+            for feed in self.feeds:
+                id_to_name[feed.id] = feed.name
+                items, error = results_by_id.get(feed.id, ([], "抓取失败"))
+                if error:
+                    failed_ids.append(feed.id)
+                else:
+                    all_items[feed.id] = items
+        else:
+            for i, feed in enumerate(self.feeds):
+                # 请求间隔（带随机波动）
+                if i > 0:
+                    interval = self.request_interval / 1000
+                    jitter = random.uniform(-0.2, 0.2) * interval
+                    time.sleep(interval + jitter)
 
-            id_to_name[feed.id] = feed.name
+                items, error = self.fetch_feed(feed)
 
-            if error:
-                failed_ids.append(feed.id)
-            else:
-                all_items[feed.id] = items
+                id_to_name[feed.id] = feed.name
+
+                if error:
+                    failed_ids.append(feed.id)
+                else:
+                    all_items[feed.id] = items
 
         total_items = sum(len(items) for items in all_items.values())
         print(f"[RSS] 抓取完成: {len(all_items)} 个源成功, {len(failed_ids)} 个失败, 共 {total_items} 条")
@@ -280,4 +315,5 @@ class RSSFetcher:
             timezone=config.get("timezone", DEFAULT_TIMEZONE),
             freshness_enabled=freshness_enabled,
             default_max_age_days=default_max_age_days,
+            max_workers=config.get("max_workers", 5),
         )

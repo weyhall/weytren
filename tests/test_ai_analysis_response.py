@@ -90,6 +90,18 @@ class AnalysisResponseNormalizationTests(unittest.TestCase):
                 self.assertIn("中文 &amp; &lt;热点&gt;", rendered)
                 self.assertNotIn("<script>alert(1)</script>", rendered)
 
+    def test_invalid_json_sets_success_false(self):
+        corrupted_response = "抱歉，由于策略限制，我无法为您分析这些新闻数据。"
+        result = AIAnalyzer.__new__(AIAnalyzer)._parse_response(corrupted_response)
+        self.assertFalse(result.success)
+        self.assertIn("JSON", result.error)
+
+    def test_empty_json_sets_success_false(self):
+        empty_response = "   \n\t  "
+        result = AIAnalyzer.__new__(AIAnalyzer)._parse_response(empty_response)
+        self.assertFalse(result.success)
+        self.assertIn("空响应", result.error)
+
 
 if __name__ == "__main__":
     unittest.main()

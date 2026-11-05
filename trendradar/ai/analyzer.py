@@ -690,7 +690,7 @@ class AIAnalyzer:
         if not json_str:
             result.error = "提取的 JSON 内容为空"
             result.core_trends = response[:500] + "..." if len(response) > 500 else response
-            result.success = True
+            result.success = False
             return result
 
         # 第一步：标准 JSON 解析
@@ -724,23 +724,10 @@ class AIAnalyzer:
                 result.error = "JSON 解析失败"
             # 兜底：使用已提取的 json_str（不含 markdown 标记），避免推送中出现 ```json
             result.core_trends = json_str[:500] + "..." if len(json_str) > 500 else json_str
-            result.success = True
+            result.success = False
             return result
 
         # 解析成功，提取字段
-        # 小模型偶发把正文字段返回成嵌套 dict/list，统一转成文本，防止下游 .strip() 崩溃
-        def _as_text(value):
-            if value is None:
-                return ""
-            if isinstance(value, str):
-                return value
-            if isinstance(value, (dict, list)):
-                try:
-                    return json.dumps(value, ensure_ascii=False)
-                except Exception:
-                    return str(value)
-            return str(value)
-
         try:
             result.core_trends = _coerce_analysis_text(data.get("core_trends", ""))
             result.sentiment_controversy = _coerce_analysis_text(data.get("sentiment_controversy", ""))
@@ -760,6 +747,6 @@ class AIAnalyzer:
         except (KeyError, TypeError, AttributeError) as e:
             result.error = f"字段提取错误: {type(e).__name__}: {e}"
             result.core_trends = json_str[:500] + "..." if len(json_str) > 500 else json_str
-            result.success = True
+            result.success = False
 
         return result

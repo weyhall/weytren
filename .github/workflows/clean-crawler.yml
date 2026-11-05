@@ -1,13 +1,12 @@
-name: Check In
+name: Prune Workflow Runs
 
-# ✅ 签到续期：运行此 workflow 可重置 7 天计时，保持 "Get Hot News" 正常运行
-# ✅ Renewal: Run this workflow to reset the 7-day timer and keep "Get Hot News" active
-#
-# 📌 操作方法 / How to use:
-#   1. 点击 "Run workflow" 按钮 / Click "Run workflow" button
-#   2. 每 7 天内至少运行一次 / Run at least once every 7 days
+# 🧹 自动清理历史工作流运行记录（定期维护，保持仓库整洁）
+# 💡 已移除强制签到限制，本工作流仅作为自动化维护工具运行，无需手动签到
 
 on:
+  schedule:
+    # 每周日 UTC 02:00（北京时间 10:00）自动执行清理
+    - cron: "0 2 * * 0"
   workflow_dispatch:
 
 jobs:
@@ -17,12 +16,12 @@ jobs:
       actions: write
       contents: read
     steps:
-      - name: Delete all workflow runs
+      - name: Prune old workflow runs
         uses: Mattraks/delete-workflow-runs@v2
         with:
           token: ${{ github.token }}
           repository: ${{ github.repository }}
-          retain_days: 0
-          keep_minimum_runs: 0
+          retain_days: 14
+          keep_minimum_runs: 10
           delete_workflow_by_state_pattern: "ALL"
           delete_run_by_conclusion_pattern: "ALL"

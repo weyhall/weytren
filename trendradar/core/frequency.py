@@ -243,6 +243,27 @@ def load_frequency_words(
     return processed_groups, filter_words, global_filters
 
 
+def is_globally_filtered(title: str, global_filters: Optional[List[Union[str, Dict]]]) -> bool:
+    """
+    检查标题是否命中全局过滤词（用于前置规则阻断）
+
+    Args:
+        title: 标题文本
+        global_filters: 全局过滤词列表
+
+    Returns:
+        bool: True 表示命中过滤规则应被排除，False 表示未命中
+    """
+    if not global_filters:
+        return False
+    if not isinstance(title, str):
+        title = str(title) if title is not None else ""
+    if not title.strip():
+        return False
+    title_lower = title.lower()
+    return any(_word_matches(item, title_lower) for item in global_filters)
+
+
 def matches_word_groups(
     title: str,
     word_groups: List[Dict],

@@ -300,6 +300,36 @@ class AIFilterPipeline:
             analyzed_rss = self.storage.get_analyzed_news_ids("rss", interests_file=effective_interests_file)
             pending_rss = [n for n in fresh_rss if n["id"] not in analyzed_rss]
 
+        # 第一级漏斗：通过全局负向规则库前置阻断低信噪比资讯（零延迟、节省 AI Token）
+        try:
+            from trendradar.core.frequency import load_frequency_words, is_globally_filtered
+            _, _, global_filters = load_frequency_words()
+            if global_filters:
+                blocked_hotlist = 0
+                clean_pending_news = []
+                for item in pending_news:
+                    if is_globally_filtered(item.get("title", ""), global_filters):
+                        blocked_hotlist += 1
+                    else:
+                        clean_pending_news.append(item)
+                pending_news = clean_pending_news
+
+                blocked_rss = 0
+                clean_pending_rss = []
+                for item in pending_rss:
+                    if is_globally_filtered(item.get("title", ""), global_filters):
+                        blocked_rss += 1
+                    else:
+                        clean_pending_rss.append(item)
+                pending_rss = clean_pending_rss
+
+                total_blocked = blocked_hotlist + blocked_rss
+                if total_blocked > 0:
+                    print(f"[AI筛选] 前置规则过滤：已自动阻断 {total_blocked} 条全局黑名单资讯（热榜: {blocked_hotlist}, RSS: {blocked_rss}，免消耗 Token）")
+        except Exception as e:
+            if self._debug:
+                print(f"[AI筛选][DEBUG] 前置规则过滤检查异常（已忽略并继续）: {e}")
+
         return pending_news, pending_rss, all_news, analyzed_hotlist, all_rss, analyzed_rss, freshness_filtered_rss
 
     def _print_pending_stats(self, all_news, analyzed_hotlist, pending_news, all_rss, analyzed_rss, pending_rss, freshness_filtered_rss):

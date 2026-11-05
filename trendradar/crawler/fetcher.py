@@ -9,6 +9,7 @@
 - 代理支持
 """
 
+import concurrent.futures
 import json
 import random
 import time
@@ -150,19 +151,79 @@ class DataFetcher:
 
         return None, id_value, alias
 
+    def _parse_platform_response(
+        self,
+        response: Optional[str],
+        id_value: str,
+        name: str,
+        domain_rules: Dict[str, str],
+    ) -> Tuple[Optional[Dict], bool]:
+        """
+        解析并校验单个平台的 API 响应
+
+        Returns:
+            (平台结果字典或 None, 是否解析成功)
+        """
+        if not response:
+            return None, False
+
+        try:
+            data = json.loads(response)
+            items = data.get("items", [])
+
+            # 域名安全校验
+            expected_domain = domain_rules.get(id_value, "")
+            if expected_domain:
+                bad_reason = self._check_domain_safety(items, expected_domain)
+                if bad_reason:
+                    print(f"⚠️ 安全警告: {name}({id_value}) 返回数据未通过域名安全校验！")
+                    print(f"   预期域名: https://*.{expected_domain}")
+                    print(f"   异常来源: {bad_reason}")
+                    print(f"   当前 API 地址: {self.api_url}")
+                    print(f"   该平台数据已丢弃，请检查 API 来源是否可信")
+                    return None, False
+
+            platform_result = {}
+            for index, item in enumerate(items, 1):
+                title = item.get("title")
+                # 跳过无效标题（None、float、空字符串）
+                if title is None or isinstance(title, float) or not str(title).strip():
+                    continue
+                title = str(title).strip()
+                url = item.get("url", "")
+                mobile_url = item.get("mobileUrl", "")
+
+                if title in platform_result:
+                    platform_result[title]["ranks"].append(index)
+                else:
+                    platform_result[title] = {
+                        "ranks": [index],
+                        "url": url,
+                        "mobileUrl": mobile_url,
+                    }
+            return platform_result, True
+        except json.JSONDecodeError:
+            print(f"解析 {id_value} 响应失败")
+            return None, False
+        except Exception as e:
+            print(f"处理 {id_value} 数据出错: {e}")
+            return None, False
+
     def crawl_websites(
         self,
         ids_list: List[Union[str, Tuple[str, str]]],
         request_interval: int = 100,
         domain_rules: Optional[Dict[str, str]] = None,
+        max_workers: int = 1,
     ) -> Tuple[Dict, Dict, List]:
         """
         爬取多个网站数据
 
         Args:
             ids_list: 平台ID列表，每个元素可以是字符串或 (平台ID, 别名) 元组
-            request_interval: 请求间隔（毫秒）
+            request_interval: 请求间隔（毫秒，仅单线程模式生效）
             domain_rules: 域名安全校验规则，格式 {平台ID: 预期域名}（可选）
+            max_workers: 并发抓取线程数（默认 1 为单线程顺序抓取；若自建 newsnow 可提高至 3~5）
 
         Returns:
             (结果字典, ID到名称的映射, 失败ID列表) 元组
@@ -172,67 +233,58 @@ class DataFetcher:
         failed_ids = []
         domain_rules = domain_rules or {}
 
-        for i, id_info in enumerate(ids_list):
+        for id_info in ids_list:
             if isinstance(id_info, tuple):
-                id_value, name = id_info
+                id_to_name[id_info[0]] = id_info[1]
             else:
-                id_value = id_info
-                name = id_value
+                id_to_name[id_info] = id_info
 
-            id_to_name[id_value] = name
-            response, _, _ = self.fetch_data(id_info)
+        if max_workers > 1 and len(ids_list) > 1:
+            worker_count = min(len(ids_list), max_workers)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as executor:
+                future_to_id = {
+                    executor.submit(self.fetch_data, id_info): id_info for id_info in ids_list
+                }
+                fetched_data = {}
+                for future in concurrent.futures.as_completed(future_to_id):
+                    id_info = future_to_id[future]
+                    id_value = id_info[0] if isinstance(id_info, tuple) else id_info
+                    try:
+                        response, _, _ = future.result()
+                        fetched_data[id_value] = response
+                    except Exception as e:
+                        print(f"抓取 {id_value} 出现异常: {e}")
+                        fetched_data[id_value] = None
 
-            if response:
-                try:
-                    data = json.loads(response)
-                    items = data.get("items", [])
-
-                    # 域名安全校验
-                    expected_domain = domain_rules.get(id_value, "")
-                    if expected_domain:
-                        bad_reason = self._check_domain_safety(items, expected_domain)
-                        if bad_reason:
-                            print(f"⚠️ 安全警告: {name}({id_value}) 返回数据未通过域名安全校验！")
-                            print(f"   预期域名: https://*.{expected_domain}")
-                            print(f"   异常来源: {bad_reason}")
-                            print(f"   当前 API 地址: {self.api_url}")
-                            print(f"   该平台数据已丢弃，请检查 API 来源是否可信")
-                            failed_ids.append(id_value)
-                            continue
-
-                    results[id_value] = {}
-
-                    for index, item in enumerate(items, 1):
-                        title = item.get("title")
-                        # 跳过无效标题（None、float、空字符串）
-                        if title is None or isinstance(title, float) or not str(title).strip():
-                            continue
-                        title = str(title).strip()
-                        url = item.get("url", "")
-                        mobile_url = item.get("mobileUrl", "")
-
-                        if title in results[id_value]:
-                            results[id_value][title]["ranks"].append(index)
-                        else:
-                            results[id_value][title] = {
-                                "ranks": [index],
-                                "url": url,
-                                "mobileUrl": mobile_url,
-                            }
-                except json.JSONDecodeError:
-                    print(f"解析 {id_value} 响应失败")
+            for id_info in ids_list:
+                id_value = id_info[0] if isinstance(id_info, tuple) else id_info
+                name = id_to_name[id_value]
+                response = fetched_data.get(id_value)
+                platform_result, success = self._parse_platform_response(response, id_value, name, domain_rules)
+                if success and platform_result is not None:
+                    results[id_value] = platform_result
+                else:
                     failed_ids.append(id_value)
-                except Exception as e:
-                    print(f"处理 {id_value} 数据出错: {e}")
-                    failed_ids.append(id_value)
-            else:
-                failed_ids.append(id_value)
+        else:
+            for i, id_info in enumerate(ids_list):
+                if isinstance(id_info, tuple):
+                    id_value, name = id_info
+                else:
+                    id_value = id_info
+                    name = id_value
 
-            # 请求间隔（除了最后一个）
-            if i < len(ids_list) - 1:
-                actual_interval = request_interval + random.randint(-10, 20)
-                actual_interval = max(50, actual_interval)
-                time.sleep(actual_interval / 1000)
+                response, _, _ = self.fetch_data(id_info)
+                platform_result, success = self._parse_platform_response(response, id_value, name, domain_rules)
+                if success and platform_result is not None:
+                    results[id_value] = platform_result
+                else:
+                    failed_ids.append(id_value)
+
+                # 请求间隔（除了最后一个）
+                if i < len(ids_list) - 1:
+                    actual_interval = request_interval + random.randint(-10, 20)
+                    actual_interval = max(50, actual_interval)
+                    time.sleep(actual_interval / 1000)
 
         print(f"成功: {list(results.keys())}, 失败: {failed_ids}")
         return results, id_to_name, failed_ids
